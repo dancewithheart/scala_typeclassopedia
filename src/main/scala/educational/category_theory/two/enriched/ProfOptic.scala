@@ -9,6 +9,9 @@ type ProfOptic   objc c objd d objm m o i f g a b s t = forall p .
      , MonoidalAction objm m o i objd d g
      , objc a , objd b , objc s , objd t
      ) => p a b -> p s t
+
+ The two actions and the objects a, b, s, t are not members of this trait. The
+ actions are members of Tambara; prof2ex takes both actions, a and b as arguments.
  */
 trait ProfOptic[
   OBJC[_], C[_,_],
@@ -26,7 +29,11 @@ trait ProfOptic[
 object ExistentialAndProfunctorOptics {
   /**
   Transforms an existential optic into its profunctor representation. This is
-  one side of a Yoneda embedding.
+  one direction of the equivalence between the two forms; prof2ex is the other.
+
+  Profunctor Optics, a Categorical Update - Bryce Clarke, Derek Elkins,
+  Jeremy Gibbons, Fosco Loregian, Bartosz Milewski, Emily Pillmore, Mario Román
+  https://arxiv.org/abs/2001.07488
 
   Haskell:
    ex2prof :: forall objc c objd d objm m o i f g a b s t .
@@ -67,6 +74,26 @@ object ExistentialAndProfunctorOptics {
       }
     }
 
+  /**
+  Transforms a profunctor optic into its existential representation, the
+  inverse direction to ex2prof.
+
+  With the focus A, B fixed, existential optics Repr[X,Y] = Optic[..,A,B,X,Y]
+  form a Tambara module:
+   - dimap composes with the two legs l and r
+   - tambara[W] replaces the residual R by O[W,R], using the multiplicator of
+     each action
+
+  The conversion runs the profunctor optic at P = Repr on the identity optic,
+  whose residual is the unit I:
+
+   Repr[A,B]
+   -- optic.run[Repr] --> Repr[S,T]
+
+  ProfOptic does not contain the actions and the objects A and B, which the
+  identity optic needs, so they are arguments. The objects S and T are not
+  needed: dimap and tambara supply them.
+   */
   def prof2ex[
     OBJC[_], C[_, _],
     OBJD[_], D[_, _],
