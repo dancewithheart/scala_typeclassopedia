@@ -268,34 +268,127 @@ def mapLikeDerivedLaw[A, B](f: A => B, fa: F[A]): Boolean = {
 
 ### Selective (Selective applicative functors)
 
-"Extend the Applicative type class with a single method
-that makes it possible to be selective about effects."
-
-"handle is a selective function application:
-you apply a handler function of type A => B when given a value of type Left(a),
-but can skip the handler (along with its effects) in the case of Right(b)."
-
-Andrey Mokhov
+Selective functors sit between Applicative and Monad. They extend Applicative with one method, which makes it possible to skip effects:
 
 ```scala
 trait Selective[F[_]] extends Applicative[F] {
-  def handle[A, B](fab: F[Either[A, B]], ff: F[A => B]): F[B]
-  def select[A, B, C](fab: F[Either[A, B]], fac: F[A => C], fbc: F[B => C]): F[C]
+  def select[A, B](fab: F[Either[A, B]], ff: F[A => B]): F[B]
 }
 ```
 
-* Implementations: [Haskell](http://hackage.haskell.org/package/selective/docs/Control-Selective.html), [Scala: cb372/cats-selective](https://github.com/cb372/cats-selective/blob/master/core/src/main/scala/cats/Selective.scala), [Idris](https://github.com/clayrat/idris-selective/blob/master/src/Control/Selective.idr), [Agda: tuura/selective-theory-agda](https://github.com/tuura/selective-theory-agda/blob/master/src/Selective.agda)
+* `Left(a)` - the function `A => B` is needed to get the result `B`
+* `Right(b)` - the result is already known, so the effect of `ff` **may** be skipped
 
-* Resources:
-    * Selective functor in sbt - @eed3si9n [(blog post)](http://eed3si9n.com/selective-functor-in-sbt)
-    * Staged Selective Parser Combinators - [paper](https://dl.acm.org/doi/10.1145/3409002), [ICFP 2020 talk](https://www.youtube.com/watch?v=lH65PvRgm8M)
-    * (Haskell) Selective applicative functors - Andrey Mokhov [(blog post)](https://blogs.ncl.ac.uk/andreymokhov/selective/), [(video)](https://www.youtube.com/watch?v=7vruj4gj38Q)
-    * (Haskell) Selective Applicative Functors Declare Your Effects Statically, Select Which to Execute Dynamically - Andrey Mokhov, Georgy Lukyanov, Simon Marlow, Jeremie Dimino [(paper)](https://www.staff.ncl.ac.uk/andrey.mokhov/selective-functors.pdf)
-    * (OCaml) [snowleopard/selective-ocaml](https://github.com/snowleopard/selective-ocaml)
-    * (Coq) [tuura/selective-theory-coq](https://github.com/tuura/selective-theory-coq)
-    * (Haskell) Haskell Cafe: Applicative functors with branch/choice? [(mail archive)](https://mail.haskell.org/pipermail/haskell-cafe/2012-July/102518.html)
-    * [copumpkin/SelectiveSigma.hs](https://gist.github.com/copumpkin/d5bdbc7afda54ff04049b6bdbcffb67e#file-selectivesigma-hs-L38-L39)
-    * [Twitter discussion in what category Selective are monoids or skew monoids](https://twitter.com/lysxia/status/1410250357704253443)
+| abstraction | which effects run | effects known before running |
+|-------------|-------------------|------------------------------|
+| Applicative | all | exactly |
+| Selective | some can be skipped | approximately: all that may run, or all that must run |
+| Monad | next effect is computed from previous results | only the first one |
+
+This is useful for build systems, parsers and other programs that are analysed before they run.
+
+* This repo: [implementation, instances and laws](./src/main/scala/educational/category_theory/Selective.scala), [tests](./src/test/scala/educational/category_theory/SelectiveSpec.scala)
+
+* Implementations: [Haskell](http://hackage.haskell.org/package/selective/docs/Control-Selective.html), [Scala: cb372/cats-selective](https://github.com/cb372/cats-selective/blob/master/core/src/main/scala/cats/Selective.scala), [Idris](https://github.com/clayrat/idris-selective/blob/master/src/Control/Selective.idr), [OCaml: snowleopard/selective-ocaml](https://github.com/snowleopard/selective-ocaml)
+
+* Formalizations: [Agda: tuura/selective-theory-agda](https://github.com/tuura/selective-theory-agda/blob/master/src/Selective.agda), [Rocq: tuura/selective-theory-coq](https://github.com/tuura/selective-theory-coq)
+
+#### Selective instances
+
+* Every Applicative is Selective: run both effects, then ignore the function for `Right`.
+* Every Monad is Selective: use `flatMap` and run `ff` only for `Left`.
+* `Over` collects all effects that may run, `Under` only those that run in every case. Both ignore values, so they analyse a program without running it.
+
+```scala
+// select for a Monad
+def select[A, B](fab: F[Either[A, B]], ff: F[A => B]): F[B] =
+  flatMap(fab) {
+    case Left(a)  => map(ff)(f => f(a))
+    case Right(b) => pure(b)
+  }
+```
+
+#### Selective laws
+
+([Haskell](https://github.com/snowleopard/selective#laws)), where `fa *> fb` runs both effects and keeps the second result:
+
+1 identity: `select(x, pure(identity)) == map(x)(_.merge)`
+
+```scala
+def selectIdentity[A](x: F[Either[A, A]]): Boolean = {
+  val l: F[A] = select(x, pure(identity[A] _))
+  val r: F[A] = map(x)(_.merge)
+  l == r
+}
+```
+
+2 distributivity: `select(pure(x), y *> z) == select(pure(x), y) *> select(pure(x), z)`
+
+```scala
+def selectDistributivity[A, B](x: Either[A, B], y: F[A => B], z: F[A => B]): Boolean = {
+  val l: F[B] = select(pure(x), productR(y, z))
+  val r: F[B] = productR(select(pure(x), y), select(pure(x), z))
+  l == r
+}
+```
+
+3 associativity: nested `select` can be regrouped to the left
+
+```scala
+def selectAssociativity[A, B, C](x: F[Either[A, B]], y: F[Either[C, A => B]], z: F[C => A => B]): Boolean = {
+  val l: F[B] = select(x, select(y, z))
+
+  val x1: F[Either[A, Either[(C, A), B]]] = map(x)(_.map(b => Right(b)))
+  val y1: F[A => Either[(C, A), B]] =
+    map(y)(cf => a => cf.fold(c => Left((c, a)), f => Right(f(a))))
+  val z1: F[((C, A)) => B] = map(z)(g => { case (c, a) => g(c)(a) })
+  val r: F[B] = select(select(x1, y1), z1)
+
+  l == r
+}
+```
+
+The laws do not say if `ff` runs when the first argument is pure. These two hold for every Monad, but the first fails for `Under` and the second for `Over`:
+
+```scala
+select(pure(Left(a)), ff)  == map(ff)(f => f(a))
+select(pure(Right(b)), ff) == pure(b)
+```
+
+#### Selective derived methods
+
+`branch` chooses between two effectful functions:
+
+```scala
+def branch[A, B, C](fab: F[Either[A, B]], fac: F[A => C], fbc: F[B => C]): F[C] = {
+  val x: F[Either[A, Either[B, C]]] = map(fab)(_.map(b => Left(b)))
+  val y: F[A => Either[B, C]] = map(fac)(f => a => Right(f(a)))
+  select(select(x, y), fbc)
+}
+```
+
+`ifS` and `whenS` are `if` with effects, defined using `branch`.
+
+* Minimal set of methods to implement Selective (other methods can be derived from them):
+    * select, and Applicative methods
+    * branch, and Applicative methods: `select(x, f) == branch(x, f, pure(identity))`
+
+#### Selective in category theory
+
+* Applicatives are lax monoidal functors with tensorial strength
+* Monads are monoids in the category of endofunctors
+* For Selective see the blog post by @MonoidMusician below
+
+#### Selective resources
+
+* (Haskell) Selective Applicative Functors: Declare Your Effects Statically, Select Which to Execute Dynamically - Andrey Mokhov, Georgy Lukyanov, Simon Marlow, Jeremie Dimino (2019) [(paper)](https://dl.acm.org/doi/10.1145/3341694)
+* (Haskell) Selective applicative functors - Andrey Mokhov [(blog post)](https://blogs.ncl.ac.uk/andreymokhov/selective/), [(video)](https://www.youtube.com/watch?v=7vruj4gj38Q)
+* Selective functor in sbt - @eed3si9n [(blog post)](http://eed3si9n.com/selective-functor-in-sbt)
+* Build Systems à la Carte: Theory and Practice - Andrey Mokhov, Neil Mitchell, Simon Peyton Jones [(paper)](https://simon.peytonjones.org/assets/pdfs/build-systems-jfp.pdf)
+* Staged Selective Parser Combinators - Jamie Willis, Nicolas Wu, Matthew Pickering [(paper)](https://dl.acm.org/doi/10.1145/3409002), [(ICFP 2020 talk)](https://www.youtube.com/watch?v=lH65PvRgm8M)
+* Selective Applicative Functors, theoretical basis - @MonoidMusician [(blog post)](https://blog.veritates.love/selective_applicatives_theoretical_basis.html)
+* (Haskell) [copumpkin/SelectiveSigma.hs](https://gist.github.com/copumpkin/d5bdbc7afda54ff04049b6bdbcffb67e#file-selectivesigma-hs-L38-L39)
+* (Haskell) Haskell Cafe: Applicative functors with branch/choice? [(mail archive)](https://mail.haskell.org/pipermail/haskell-cafe/2012-July/102518.html)
 
 ### Monad
 
