@@ -38,12 +38,6 @@ class ProfOpticSpec extends AnyFunSpec with Matchers {
   }
 
   describe("ex2prof") {
-    it("updates the focus while preserving the residual context") {
-      val update: Box[Int] => Box[String] =
-        ex2prof(boxValue).run[Arr](_.toString)
-      update(Box(42, "answer")) mustBe Box("42", "answer")
-    }
-
     it("updates the focus while preserving the residual label") {
       val update: Box[Int] => Box[String] =
         ex2prof(boxValue).run[Arr](n => s"value=$n")
@@ -88,6 +82,32 @@ class ProfOpticSpec extends AnyFunSpec with Matchers {
       )
 
       samples.map(originalUpdate) mustBe samples.map(rebuiltUpdate)
+    }
+
+    it("preserves an optic with nested residuals, for functions and for A => List[B]") {
+      type S = (String, (Boolean, Int))
+      type T = (String, (Boolean, String))
+
+      // written directly in profunctor form: one tambara for each residual
+      val nested: GeneralProfOptic[Int, String, S, T] =
+        new GeneralProfOptic[Int, String, S, T] {
+          def run[P[_, _]](pab: P[Int, String])(implicit TP: PairTambara[P]): P[S, T] =
+            TP.tambara[(Boolean, Int), (Boolean, String), String]((), (), ())(
+              TP.tambara[Int, String, Boolean]((), (), ())(pab)
+            )
+        }
+
+      val rebuilt = ex2prof(prof2ex(nested)(action, action, (), ()))
+      val source: S = ("context", (true, 7))
+
+      val update: Arr[Int, String] = _.toString
+      rebuilt.run[Arr](update).apply(source) mustBe (("context", (true, "7")))
+
+      val updates: ListArr[Int, String] = n => List(n.toString, "other")
+      val expected: List[T] =
+        List(("context", (true, "7")), ("context", (true, "other")))
+      nested.run[ListArr](updates).apply(source) mustBe expected
+      rebuilt.run[ListArr](updates).apply(source) mustBe expected
     }
   }
 }
@@ -174,6 +194,32 @@ object FunctionTupleModel {
       Arr[X, Y] => Arr[Pair[W, X], Pair[W, Y]] =
         pab => wx => (wx._1, pab(wx._2))
     }
+
+  type PairTambara[P[_, _]] = Tambara[Obj, Arr, Obj, Arr, Obj, Arr, Pair, Unit, Pair, Pair, P]
+
+  type ListArr[A, B] = A => List[B]
+
+  val listProfunctor: VProfunctor[Obj, Arr, Obj, Arr, ListArr] =
+    new VProfunctor[Obj, Arr, Obj, Arr, ListArr] {
+      override def cc: VCategory[Obj, Arr] = category
+      override def cd: VCategory[Obj, Arr] = category
+      override def dimap[X1, X2, Y1, Y2](implicit
+          ox1: Obj[X1], ox2: Obj[X2],
+          oy1: Obj[Y1], oy2: Obj[Y2]): Arr[X2, X1] => Arr[Y1, Y2] => ListArr[X1, Y1] => ListArr[X2, Y2] =
+        pre => post => pab => x2 => pab(pre(x2)).map(post)
+    }
+
+  implicit val listTambara: PairTambara[ListArr] =
+    new Tambara[Obj, Arr, Obj, Arr, Obj, Arr, Pair, Unit, Pair, Pair, ListArr] {
+      override def maf: StrongMonoidalVAction[Obj, Arr, Pair, Unit, Obj, Arr, Pair] = action
+      override def mag: StrongMonoidalVAction[Obj, Arr, Pair, Unit, Obj, Arr, Pair] = action
+      override def pp: VProfunctor[Obj, Arr, Obj, Arr, ListArr] = listProfunctor
+      override def tambara[X, Y, W](implicit ox: Obj[X], oy: Obj[Y], ow: Obj[W]):
+      ListArr[X, Y] => ListArr[Pair[W, X], Pair[W, Y]] =
+        pab => wx => pab(wx._2).map(y => (wx._1, y))
+    }
+
+  type GeneralProfOptic[A, B, S, T] = ProfOptic[Obj, Arr, Obj, Arr, Obj, Arr, Pair, Unit, Pair, Pair, A, B, S, T]
 
   type GeneralOptic[A, B, S, T] = Optic[Obj, Arr, Obj, Arr, Obj, Arr, Pair, Unit, Pair, Pair, A, B, S, T]
 
